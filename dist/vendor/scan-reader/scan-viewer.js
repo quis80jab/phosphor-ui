@@ -942,6 +942,7 @@ function parseMcap(arrayBuffer) {
   const channels = new Map();      // channel_id → { schemaId, topic, messageEncoding, metadata }
   const connections = new Map();   // channel_id → { topic, msgType, … } (downstream shape)
   const messages = [];             // chronological message list
+  const metadata = new Map();      // metadata record name → { key: value } (strings)
 
   /** Resolve a channel_id to the connections-Map shape. Idempotent. */
   function resolveConn(channelId) {
@@ -1001,6 +1002,24 @@ function parseMcap(arrayBuffer) {
     messages.push({ conn: channelId, timeMs: logTimeNs / 1e6, data });
   }
 
+  /** Metadata record: name (str) + Map<string,string> (u32 byteLen, then
+   *  (u32 keyLen + key)(u32 valLen + val) pairs). The capture-node recorder
+   *  writes `arachnid.depth_intrinsics` here instead of a CameraInfo channel. */
+  function ingestMetadata(body) {
+    const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const nm = mcapReadStr(body, 0);
+    let off = nm.next;
+    const mapLen = dv.getUint32(off, true); off += 4;
+    const end = off + mapLen;
+    const out = {};
+    while (off < end) {
+      const k = mcapReadStr(body, off); off = k.next;
+      const v = mcapReadStr(body, off); off = v.next;
+      out[k.value] = v.value;
+    }
+    metadata.set(nm.value, out);
+  }
+
   function ingestChunk(body) {
     const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
     let off = 0;
@@ -1041,13 +1060,13 @@ function parseMcap(arrayBuffer) {
         case MCAP_OP.CHANNEL:       ingestChannel(body); break;
         case MCAP_OP.MESSAGE:       ingestMessage(body); break;
         case MCAP_OP.CHUNK:         ingestChunk(body);   break;
+        case MCAP_OP.METADATA:      ingestMetadata(body); break;
         case MCAP_OP.HEADER:
         case MCAP_OP.FOOTER:
         case MCAP_OP.MESSAGE_INDEX:
         case MCAP_OP.CHUNK_INDEX:
         case MCAP_OP.ATTACHMENT:
         case MCAP_OP.STATISTICS:
-        case MCAP_OP.METADATA:
         case MCAP_OP.DATA_END:
         default:
           // Skip — nothing the browser viewer needs.
@@ -1058,7 +1077,7 @@ function parseMcap(arrayBuffer) {
 
   // Walk everything after the leading magic.
   walkRecords(all.subarray(MCAP_MAGIC.length));
-  return { connections, messages };
+  return { connections, messages, metadata };
 }
 
 // ─── CDR + payload decoders for MCAP `arachnid.*` schemas ──────────────
@@ -1586,6 +1605,11 @@ const COLOR_TOPIC_SUFFIX = "Color_0/image/data";
 // and both get ingested. Phase 1 we still pick the highest-frame-count
 // stream as "primary" but the dispatcher accepts multiple.
 const MCAP_SCHEMA_DEPTH       = "arachnid.sensor.DepthImage";
+// Capture-node recordings (osdk_bridge_recorder) carry depth as a 16-bit PNG
+// inside a JSON CompressedImage, on the topic named by the
+// `arachnid.depth_intrinsics` metadata record, which also holds the intrinsics.
+const MCAP_SCHEMA_COMPRESSED  = "arachnid.sensor.CompressedImage";
+const MCAP_META_DEPTH_INTRINSICS = "arachnid.depth_intrinsics";
 const MCAP_SCHEMA_COLOR       = "arachnid.sensor.ColorImage";
 const MCAP_SCHEMA_CAMERA_INFO = "arachnid.sensor.CameraInfo";
 const MCAP_SCHEMA_POSE        = "arachnid.geometry.PoseStamped";
@@ -2960,6 +2984,7 @@ async function load(bagUrl, { onProgress, indexed = false, fetchImpl, requestLog
   let assembled;
   if (fmt === "mcap") {
     assembled = assembleFromMcap(buf, { onProgress });
+    await hydrateDepthPngFrames(assembled, { onProgress });
   } else {
     assembled = assembleFromRosbag1(buf, { onProgress });
   }
@@ -3127,7 +3152,7 @@ function assembleFromRosbag1(buf, { onProgress } = {}) {
  * right depth stream.
  */
 function assembleFromMcap(buf, { onProgress } = {}) {
-  const { connections, messages } = parseMcap(buf.buffer);
+  const { connections, messages, metadata } = parseMcap(buf.buffer);
 
   // Count messages per channel — used to pick the primary depth stream
   // when more than one is present. Linear single pass.
@@ -3156,6 +3181,8 @@ function assembleFromMcap(buf, { onProgress } = {}) {
     }
   }
   if (depthChans.length === 0) {
+    const compressed = assembleCompressedDepth(connections, messages, metadata);
+    if (compressed) return compressed;
     throw new Error(`mcap has no ${MCAP_SCHEMA_DEPTH} channel`);
   }
 
@@ -3333,6 +3360,202 @@ function assembleFromMcap(buf, { onProgress } = {}) {
   };
 }
 
+/**
+ * Capture-node layout: no DepthImage / CameraInfo channels. Depth is a
+ * 16-bit PNG in a JSON `arachnid.sensor.CompressedImage` on the topic that
+ * the `arachnid.depth_intrinsics` metadata record names, and that record
+ * holds the intrinsics and depth scale. Returns null when the file is not
+ * in this layout, so the caller can raise its usual error.
+ *
+ * Depth frames come back PENDING (`png` bytes, no `data`): PNG inflation is
+ * async, so load() runs hydrateDepthPngFrames() before building the viewer.
+ * Colour is attached only when the record says depth is aligned to colour;
+ * an unaligned colour stream would paint every point from the wrong pixel.
+ */
+function assembleCompressedDepth(connections, messages, metadata) {
+  const meta = metadata?.get(MCAP_META_DEPTH_INTRINSICS);
+  if (!meta || !meta.depth_topic) return null;
+  if (meta.depth_encoding && meta.depth_encoding !== "png16") {
+    throw new Error(`mcap depth_encoding "${meta.depth_encoding}" is not supported (expected png16)`);
+  }
+  let depthConn = null;
+  for (const [id, c] of connections) {
+    if (c.topic === meta.depth_topic && c.msgType === MCAP_SCHEMA_COMPRESSED) { depthConn = id; break; }
+  }
+  if (depthConn === null) return null;
+
+  const num = (k) => { const v = Number(meta[k]); return Number.isFinite(v) ? v : undefined; };
+  const intrinsics = {
+    width: num("width"), height: num("height"),
+    fx: num("fx"), fy: num("fy"), cx: num("ppx"), cy: num("ppy"),
+  };
+  if ([intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy].some(v => v === undefined)) {
+    throw new Error(`${MCAP_META_DEPTH_INTRINSICS} is missing fx/fy/ppx/ppy — refusing to deproject`);
+  }
+  const depthScaleM = num("depth_scale") ?? 0.001;
+  const enc = connections.get(depthConn)?.messageEncoding;
+
+  const depthFrames = [];
+  const depthMessages = [];
+  let i = 0;
+  for (const m of messages) {
+    if (m.conn !== depthConn) continue;
+    try {
+      const d = decodeArachnidPayload(MCAP_SCHEMA_COMPRESSED, enc, m.data);
+      if (d.format && d.format !== "png") throw new Error(`depth format "${d.format}" is not png`);
+      depthFrames.push({
+        width: intrinsics.width | 0, height: intrinsics.height | 0,
+        encoding: "16UC1", step: (intrinsics.width | 0) * 2, isBigEndian: false,
+        timestampMs: Number.isFinite(d.timestamp) ? d.timestamp * 1000 : m.timeMs,
+        png: toBytes(d.data), data: null, depthScaleM,
+      });
+      depthMessages.push(m);
+    } catch (e) {
+      console.warn(`[scan-viewer] mcap compressed depth frame ${i} decode failed:`, e);
+    }
+    i++;
+  }
+  if (depthFrames.length === 0) throw new Error("mcap had 0 depth frames");
+
+  const colorFrames = [];
+  if (String(meta.aligned_to_color).toLowerCase() === "true") {
+    const ns = meta.depth_topic.replace(/\/[^/]+$/, "");
+    let colorConn = null;
+    for (const [id, c] of connections) {
+      if (c.msgType === MCAP_SCHEMA_COMPRESSED && id !== depthConn &&
+          c.topic.startsWith(ns) && /color/.test(c.topic)) { colorConn = id; break; }
+    }
+    if (colorConn !== null) {
+      const cenc = connections.get(colorConn)?.messageEncoding;
+      for (const m of messages) {
+        if (m.conn !== colorConn) continue;
+        try {
+          const d = decodeArachnidPayload(MCAP_SCHEMA_COMPRESSED, cenc, m.data);
+          colorFrames.push(colorImageToRGB({
+            width: intrinsics.width | 0, height: intrinsics.height | 0,
+            encoding: d.format || "jpeg", step: 0, isBigEndian: false,
+            timestampMs: Number.isFinite(d.timestamp) ? d.timestamp * 1000 : m.timeMs,
+            data: toBytes(d.data),
+          }));
+        } catch (_) { colorFrames.push(null); }
+      }
+    }
+  }
+
+  return {
+    intrinsics, depthFrames, depthMessages,
+    poseFrames: [], colorFrames, irPairs: [],
+    provenance: null, gravity: null,
+  };
+}
+
+/** Inflate a zlib stream with the platform DecompressionStream (browsers,
+ *  Node >= 18). */
+async function inflateZlib(bytes) {
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("scan-viewer: no DecompressionStream on this host — cannot inflate PNG depth");
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Decode a 16-bit greyscale PNG to Z16 little-endian bytes (the layout
+ * deproject() reads). The platform image decoders return 8 bits per
+ * channel, which would throw away depth precision, so this one is
+ * hand-rolled: chunks, zlib, then the five scanline filters.
+ */
+async function decodePng16(bytes) {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  for (let k = 0; k < 8; k++) if (bytes[k] !== sig[k]) throw new Error("not a PNG");
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let off = 8, width = 0, height = 0, bitDepth = 0, colorType = -1, interlace = 0;
+  const idat = [];
+  let idatLen = 0;
+  while (off + 8 <= bytes.length) {
+    const len = dv.getUint32(off);
+    const type = String.fromCharCode(bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]);
+    if (type === "IHDR") {
+      width = dv.getUint32(off + 8); height = dv.getUint32(off + 12);
+      bitDepth = bytes[off + 16]; colorType = bytes[off + 17]; interlace = bytes[off + 20];
+    } else if (type === "IDAT") { idat.push(bytes.subarray(off + 8, off + 8 + len)); idatLen += len; }
+    else if (type === "IEND") break;
+    off += 12 + len;
+  }
+  if (bitDepth !== 16 || colorType !== 0 || interlace !== 0) {
+    throw new Error(`PNG depth must be 16-bit greyscale, non-interlaced (got depth ${bitDepth}, colour type ${colorType}, interlace ${interlace})`);
+  }
+  const z = new Uint8Array(idatLen);
+  let p = 0;
+  for (const c of idat) { z.set(c, p); p += c.length; }
+  const raw = await inflateZlib(z);
+  const bpp = 2, stride = width * bpp;
+  if (raw.length < height * (stride + 1)) throw new Error("PNG image data is truncated");
+  const out = new Uint8Array(width * height * 2);
+  let prev = new Uint8Array(stride);
+  let cur = new Uint8Array(stride);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    for (let x = 0; x < stride; x++) {
+      const v = raw[rowStart + 1 + x];
+      const a = x >= bpp ? cur[x - bpp] : 0;
+      const b = prev[x];
+      const c = x >= bpp ? prev[x - bpp] : 0;
+      let r;
+      switch (filter) {
+        case 0: r = v; break;
+        case 1: r = v + a; break;
+        case 2: r = v + b; break;
+        case 3: r = v + ((a + b) >> 1); break;
+        case 4: {
+          const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+          r = v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+          break;
+        }
+        default: throw new Error(`PNG filter ${filter} is invalid`);
+      }
+      cur[x] = r & 0xff;
+    }
+    // PNG samples are big-endian; deproject() reads little-endian Z16.
+    const o = y * stride;
+    for (let x = 0; x < stride; x += 2) { out[o + x] = cur[x + 1]; out[o + x + 1] = cur[x]; }
+    const t = prev; prev = cur; cur = t;
+  }
+  return { width, height, data: out };
+}
+
+/** Resolve PENDING PNG depth frames from assembleCompressedDepth(). A frame
+ *  that fails to decode is dropped with its message, so depth, timestamps
+ *  and positional colour stay index-aligned. */
+async function hydrateDepthPngFrames(assembled, { onProgress } = {}) {
+  const frames = assembled.depthFrames;
+  if (!frames.some(f => f && f.png)) return assembled;
+  const keep = [];
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!f.png) { keep.push(i); continue; }
+    try {
+      const img = await decodePng16(f.png);
+      if (f.width && (img.width !== f.width || img.height !== f.height)) {
+        throw new Error(`PNG is ${img.width}x${img.height}, intrinsics say ${f.width}x${f.height}`);
+      }
+      frames[i] = { ...f, width: img.width, height: img.height, step: img.width * 2, data: img.data, png: undefined };
+      keep.push(i);
+    } catch (e) {
+      console.warn(`[scan-viewer] PNG depth frame ${i} decode failed:`, e);
+    }
+    if (onProgress && i % 30 === 0) onProgress({ stage: "decode", pct: i / frames.length });
+  }
+  if (keep.length === 0) throw new Error("mcap had 0 decodable depth frames");
+  if (keep.length !== frames.length) {
+    assembled.depthFrames = keep.map(i => frames[i]);
+    assembled.depthMessages = keep.map(i => assembled.depthMessages[i]);
+    if (assembled.colorFrames.length) assembled.colorFrames = keep.map(i => assembled.colorFrames[i] ?? null);
+  }
+  return assembled;
+}
+
 /** Drop poses that look like librealsense's "pre-tracking" garbage
  *  (translation in the 1e28 range, zero quaternion). Returns the array
  *  unchanged if it passes the sanity check, or an empty array otherwise.
@@ -3380,7 +3603,7 @@ const ScanViewerNS = {
   decodeMcapDepthImage, decodeMcapColorImage, decodeMcapImu,
   decodeMcapCameraInfo, decodeMcapPoseStamped,
   decodeArachnidPayload, hydrateColorFrames, decodeJpegToRGB,
-  decodeMcapIrPair, hydrateIrPairs,
+  decodeMcapIrPair, hydrateIrPairs, decodePng16,
   deproject, lz4DecompressFrame,
   detectFormat, isMcapMagic,
   ScanViewer, IndexedScanViewer, IndexedMcapSource, loadIndexedMcap,
@@ -3395,7 +3618,7 @@ export {
   decodeMcapDepthImage, decodeMcapColorImage, decodeMcapImu,
   decodeMcapCameraInfo, decodeMcapPoseStamped,
   decodeArachnidPayload, hydrateColorFrames, decodeJpegToRGB,
-  decodeMcapIrPair, hydrateIrPairs,
+  decodeMcapIrPair, hydrateIrPairs, decodePng16,
   deproject, lz4DecompressFrame,
   detectFormat, isMcapMagic,
   ScanViewer, IndexedScanViewer, IndexedMcapSource, loadIndexedMcap,
