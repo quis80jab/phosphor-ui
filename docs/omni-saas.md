@@ -56,6 +56,12 @@ World uses its own repository and the `omni-saas-world-v1` storage key. Camera, 
 
 Mapping runs from bundled D3 Geo 3.1.1 and D3 Array 3.2.4 with local 110m geography derived from World Atlas 2.0.2 / Natural Earth. No runtime map API, access key, or remote tiles are required. Keep `dist/omni/saas/vendor/` and `dist/omni/saas/assets/` with the static app; their license files ship alongside the libraries. Browser acceptance checks are recorded separately in `WORLD-VERIFICATION.md`.
 
+## Site view (building footprints)
+
+Select a saved location and choose **Site view · building footprints**. A panel opens over the scene with every OpenStreetMap building within 250 m, outlined like footprint-extraction model output (see ORBITaL-Net), with a 50 m scale bar and a building count. Escape or the close button dismisses it.
+
+This is the one World feature that needs the network. It queries the public Overpass API (`overpass-api.de`), then falls back to the North America mirror Phosphor's hologram map already uses. When the main server is busy, sites outside North America show a "try again" message. Keep the OpenStreetMap attribution when reusing this view. Logic lives in `modules/world-site.js`; tests in `tests/omni-world-site.test.mjs`.
+
 ## Structure
 
 ```text
@@ -75,6 +81,7 @@ dist/omni/saas/
     world-view.js/.css         globe/map rendering, camera, search and markers
     world-state.js            isolated place/settings repository and persistence
     world-settings.js/.css    map preferences and location forms
+    world-site.js              site view: OSM building footprints around a location
     WORLD-CONTRACT.md          World view, state and settings interfaces
     BENTO-CONTRACT.md          widget and grid integration interfaces
     CONTRACT.md               shared view and state interfaces

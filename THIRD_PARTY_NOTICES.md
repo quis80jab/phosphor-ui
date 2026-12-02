@@ -32,5 +32,6 @@ project's glyph artwork.
 | world-atlas 2.0.2 / Natural Earth 4.1.0 (110m) | ISC / public domain | [License](dist/omni/saas/vendor/world-atlas-2.0.2-LICENSE.txt), [Natural Earth terms](https://www.naturalearthdata.com/about/terms-of-use/) |
 | topojson-client 3.1.0 (preparation only, not loaded) | ISC | [License](dist/omni/saas/vendor/topojson-client-3.1.0-LICENSE.txt) |
 
+The World site view fetches OpenStreetMap buildings (ODbL) at runtime and shows the OSM attribution.
 `dist/omni/saas/assets/world-110m.json` was generated from world-atlas `land-110m.json`
 and `countries-110m.json`. Saved World locations and routes are demo data.

@@ -1,4 +1,5 @@
 import { icon, escape } from './ui.js';
+import { openSiteView } from './world-site.js';
 
 let geographyCache = null;
 let viewSequence = 0;
@@ -30,7 +31,7 @@ export function mountWorldView(host, { store, openSettings, notify }) {
   const on = (target, event, handler, options = {}) => target.addEventListener(event, handler, { ...options, signal: controller.signal });
   let alive = true, geography = null, projection = null, dimensions = { width: 700, height: 520, radius: 200, cx: 350, cy: 250 };
   let drawFrame = 0, rotationFrame = 0, rotationRunning = false, lastRotationTime = 0, saveTimer = 0, dirtyCamera = false;
-  let drag = null, ignoreClickUntil = 0, query = '', searchOpen = false, highlightedResult = 0, searchKey = '', selectionKey = '';
+  let drag = null, ignoreClickUntil = 0, query = '', searchOpen = false, highlightedResult = 0, searchKey = '', selectionKey = '', closeSite = null;
   const markerElements = new Map();
   root.innerHTML = `<div class="world-toolbar"><div class="world-search"><span>${icon('search', 16)}</span><input type="search" class="world-search-input" placeholder="Find a saved location…" aria-label="Search saved locations" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="${uid}-results" autocomplete="off"><kbd>/</kbd><div class="world-search-results" id="${uid}-results" role="listbox" hidden></div></div><div class="world-toolbar-actions"><div class="world-projection-tabs" aria-label="World projection"><button type="button" data-world-action="globe">Globe</button><button type="button" data-world-action="map">Map</button></div><button type="button" class="world-toolbar-settings" data-world-action="settings" title="World settings" aria-label="Open World settings">${icon('settings', 17)}</button></div></div><div class="world-scene" tabindex="0" role="region" aria-label="Interactive world. Drag to rotate or pan. Scroll to zoom. Arrow keys move, plus and minus zoom, Home resets."><div class="world-scene-heading"><span class="world-overline">A WIDER PERSPECTIVE</span><h2>Your world, connected.</h2><p>Good work happens everywhere.</p></div><svg class="world-map-svg" aria-hidden="true" focusable="false"><defs><radialGradient id="${uid}-ocean" cx="35%" cy="25%" r="85%"><stop offset="0" class="world-ocean-light"/><stop offset=".7" class="world-ocean-mid"/><stop offset="1" class="world-ocean-edge"/></radialGradient><radialGradient id="${uid}-shine" cx="32%" cy="20%" r="82%"><stop offset="0" stop-color="#fff" stop-opacity=".24"/><stop offset=".65" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#294b38" stop-opacity=".10"/></radialGradient><filter id="${uid}-shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#264b34" flood-opacity=".10"/></filter><filter id="${uid}-blur"><feGaussianBlur stdDeviation="10"/></filter><clipPath id="${uid}-sphere-clip"><path class="world-sphere-clip"/></clipPath></defs><ellipse class="world-ground-shadow" filter="url(#${uid}-blur)"/><circle class="world-atmosphere" fill="none"/><path class="world-ocean" fill="url(#${uid}-ocean)" filter="url(#${uid}-shadow)"/><g clip-path="url(#${uid}-sphere-clip)"><path class="world-graticule"/><path class="world-land"/><path class="world-borders"/><g class="world-route-paths"></g><path class="world-surface-shine" fill="url(#${uid}-shine)"/></g><path class="world-sphere-outline" fill="none"/></svg><div class="world-markers"></div><div class="world-scene-loading"><span class="world-loading-orbit"></span><span>Opening your world…</span></div><div class="world-navigation"><button type="button" class="world-compass" data-world-action="north" title="Return to north-up view" aria-label="Return to north-up view"><span>N</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 4 13-4-2-4 2z" fill="currentColor"/></svg></button><div class="world-zoom-controls"><button type="button" data-world-action="zoom-in" title="Zoom in" aria-label="Zoom in">${icon('plus', 17)}</button><span class="world-zoom-value">100%</span><button type="button" data-world-action="zoom-out" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button></div><button type="button" class="world-rotate-toggle" data-world-action="rotate" title="Rotate automatically" aria-label="Toggle automatic rotation">${icon('play', 15)}</button><button type="button" class="world-reset-control" data-world-action="reset" title="Reset camera" aria-label="Reset camera">${icon('refresh', 15)}</button></div><div class="world-location-detail"></div><div class="world-route-note">Illustrative connections<span></span><b></b></div><div class="world-scene-help">Drag to explore<span>·</span>Scroll to zoom</div></div><footer class="world-footer"><div class="world-coordinates"><span data-world-longitude></span><i></i><span data-world-latitude></span></div><div class="world-data-label"><span class="world-saved-count"></span><i>·</i><span>Local workspace data</span><i>·</i><a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Natural Earth</a></div></footer>`;
   const scene = root.querySelector('.world-scene'), svg = root.querySelector('.world-map-svg');
@@ -93,7 +94,7 @@ export function mountWorldView(host, { store, openSettings, notify }) {
     const nextSelectionKey = JSON.stringify(selected || null);
     if (selectionKey !== nextSelectionKey) {
       selectionKey = nextSelectionKey;
-      detail.innerHTML = selected ? `<div class="world-detail-type"><i></i>${selected.kind === 'hub' ? 'WORKSPACE HUB' : 'SAVED LOCATION'}<span>${DEMO_LOCATION_IDS.has(selected.id) ? 'DEMO' : 'SAVED'}</span></div><h3>${escape(selected.name)}</h3>${selected.note ? `<p>${escape(selected.note)}</p>` : ''}<div class="world-detail-coordinates"><div><small>LATITUDE</small><strong>${worldCoordinate(selected.lat, true)}</strong></div><div><small>LONGITUDE</small><strong>${worldCoordinate(selected.lng)}</strong></div></div><button type="button" data-world-location="${escape(selected.id)}">${icon('target', 14)} Focus location</button>` : `<div class="world-detail-type">YOUR NEXT DESTINATION</div><h3>A place for your work.</h3><p>Add a location to make this world your own.</p><button type="button" data-world-action="add-location">${icon('plus', 14)} Add a location</button>`;
+      detail.innerHTML = selected ? `<div class="world-detail-type"><i></i>${selected.kind === 'hub' ? 'WORKSPACE HUB' : 'SAVED LOCATION'}<span>${DEMO_LOCATION_IDS.has(selected.id) ? 'DEMO' : 'SAVED'}</span></div><h3>${escape(selected.name)}</h3>${selected.note ? `<p>${escape(selected.note)}</p>` : ''}<div class="world-detail-coordinates"><div><small>LATITUDE</small><strong>${worldCoordinate(selected.lat, true)}</strong></div><div><small>LONGITUDE</small><strong>${worldCoordinate(selected.lng)}</strong></div></div><button type="button" data-world-location="${escape(selected.id)}">${icon('target', 14)} Focus location</button><button type="button" data-world-site="${escape(selected.id)}">${icon('layers', 14)} Site view · building footprints</button>` : `<div class="world-detail-type">YOUR NEXT DESTINATION</div><h3>A place for your work.</h3><p>Add a location to make this world your own.</p><button type="button" data-world-action="add-location">${icon('plus', 14)} Add a location</button>`;
     }
     const nextSearchKey = JSON.stringify(state.locations);
     if (searchKey !== nextSearchKey) { searchKey = nextSearchKey; paintSearch(); }
@@ -207,6 +208,12 @@ export function mountWorldView(host, { store, openSettings, notify }) {
 
   on(root, 'click', event => {
     if (performance.now() < ignoreClickUntil) { event.preventDefault(); return; }
+    const site = event.target.closest('[data-world-site]');
+    if (site) {
+      const place = store.getState().locations.find(item => item.id === site.dataset.worldSite);
+      if (place) { closeSite?.(); stopRotation(); closeSite = openSiteView(root.querySelector('.world-scene'), place, { onClose: () => { closeSite = null; } }); }
+      return;
+    }
     const location = event.target.closest('[data-world-location]');
     if (location) { focusLocation(location.dataset.worldLocation); return; }
     const control = event.target.closest('[data-world-action]'); if (!control) return;
@@ -247,7 +254,7 @@ export function mountWorldView(host, { store, openSettings, notify }) {
     else if (event.key === 'Escape') clearDrag();
   });
   on(scene, 'pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button,a,input,.world-location-detail') || !projection) return;
+    if (event.button !== 0 || event.target.closest('button,a,input,.world-location-detail,.world-site') || !projection) return;
     closeSearch(); stopRotation(); scene.focus({ preventScroll: true });
     const state = store.getState();
     drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, center: [...state.center], projection: makeProjection(state), mode: state.projection, scale: projection.scale(), moved: false };
@@ -272,7 +279,7 @@ export function mountWorldView(host, { store, openSettings, notify }) {
   on(window, 'pointercancel', () => clearDrag());
   on(window, 'blur', () => clearDrag());
   on(scene, 'wheel', event => {
-    if (event.target.closest('.world-location-detail,button,input')) return;
+    if (event.target.closest('.world-location-detail,.world-site,button,input')) return;
     event.preventDefault(); changeZoom(Math.exp(-clamp(event.deltaY, -120, 120) * .002), true);
   }, { passive: false });
   on(document, 'visibilitychange', () => { lastRotationTime = 0; if (document.hidden) persistCamera(); });
@@ -293,7 +300,7 @@ export function mountWorldView(host, { store, openSettings, notify }) {
     });
   }
   return () => {
-    alive = false; rotationRunning = false; unsubscribe(); observer.disconnect();
+    alive = false; closeSite?.(); rotationRunning = false; unsubscribe(); observer.disconnect();
     cancelAnimationFrame(drawFrame); cancelAnimationFrame(rotationFrame); clearTimeout(saveTimer);
     clearDrag(false); controller.abort(); persistCamera();
     markerElements.clear();
