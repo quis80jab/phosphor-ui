@@ -54,7 +54,7 @@ The World settings rail controls Globe/Map projection, Atlas/Night appearance, l
 
 World uses its own repository and the `omni-saas-world-v1` storage key. Camera, view preferences, selection, and saved places persist independently of tasks, dashboard layout, and chat. Workspace JSON import/export, workspace reset, and task undo do not include World data. Drag and rotation updates stay in memory until the interaction ends, rotation stops, the page is hidden, or the view is unmounted.
 
-Mapping runs from bundled D3 Geo 3.1.1 and D3 Array 3.2.4 with local 110m geography derived from World Atlas 2.0.2 / Natural Earth. No runtime map API, access key, or remote tiles are required. Keep `dist/omni/saas/vendor/` and `dist/omni/saas/assets/` with the static app; their license files ship alongside the libraries. Browser acceptance checks are recorded separately in `WORLD-VERIFICATION.md`.
+Mapping runs from bundled D3 Geo 3.1.1 and D3 Array 3.2.4 with local 110m geography derived from World Atlas 2.0.2 / Natural Earth. The globe and map need no runtime map API, access key, or remote tiles; only the optional site view below goes online. Keep `dist/omni/saas/vendor/` and `dist/omni/saas/assets/` with the static app; their license files ship alongside the libraries. Browser acceptance checks are recorded separately in `WORLD-VERIFICATION.md`.
 
 ## Site view (building footprints)
 
