@@ -29,6 +29,7 @@ python3 -m http.server 5190 --bind 127.0.0.1 --directory dist
 | `index.html` | Optical-layer editor, position-setting screen, transport display, cursor hotspot, lens effects, color/contrast/glow tuning and PNG bake |
 | `ui-pages.html` | Component catalog, welcome, cases, spare parts, value charts, logistics map and alerts |
 | `saas.html` | Dashboard, charts, graphs, meters, data tables and SaaS workspace examples |
+| `omni/saas/` | OMNI SaaS workspace: bento dashboard, widget library, World globe/map, Kanban/list/calendar/Gantt tasks, local agent chat. See [docs/omni-saas.md](docs/omni-saas.md) |
 | `blank.html` | Grid layout editor, seven grouped navigation tabs, linked pages, rectangles, dividers, labels, preview, import/export and undo |
 | `viewer.html` | 3D turntable, splats, voxels, point selection/lasso/groups, histogram, playback, scrubber and overlays |
 | `viewer.html?mode=hologram` | Online OSM map, projector cone, voxel outlines, edge emission, source-path falloff, compass, drone telemetry and virtual joysticks |
